@@ -1,7 +1,7 @@
 // 워크북 내용 만들기 — 지문 하나에 AI를 한 번만 부름 (실패하면 틀린 곳을 알려 주고 한 번 더)
 //   문장 나누기 · 선지 정답 자리 · 문장 넣기 자리는 코드가 정하고, AI는 글만 씀
 import { callAI } from '../utils/ai.js'
-import { checkWorkbook, PARTS, BASE_PARTS, grammarRange, canInsert } from './workbook.js'
+import { checkWorkbook, repairWorkbook, PARTS, BASE_PARTS, grammarRange, canInsert } from './workbook.js'
 import SAMPLE from './sample.json'
 
 // 1백만 토큰당 달러 (입력, 출력) — 비용 표시용
@@ -109,6 +109,7 @@ async function generateBase({ sentences, title, level, modelId, parts, rnd, usag
       data.lv4 = { ...lv4, title: placeAnswer(lv4.title, rnd), blank: placeAnswer(lv4.blank, rnd) }
       data.lv5 = { ...lv5, summary: placeAnswer(lv5.summary, rnd) }
     }
+    repairWorkbook(data, parts) // 겹침 · 글자 다름 · 개수처럼 코드가 고칠 수 있는 것은 먼저 고침
     const errs = checkWorkbook(data, parts)
     if (!errs.length) { onStep(''); return { data, attempts: attempt } }
     fix = errs
