@@ -58,6 +58,135 @@ function flowSpans(d) {
   return out;
 }
 
+// ── AI 답 손보기 (2026-12-04 선생님: Haiku 답이 겹침 · 글자 다름 · 개수로 자꾸 실패) ──
+//   검사 전에 코드가 고칠 수 있는 것만 고침 — 내용은 새로 쓰지 않음
+//   ① target이 문장에 글자 그대로 없으면: 따옴표 바꾸기 → 첫 낱말~끝 낱말 사이(낱말 2개까지 더 · 덜) → 다른 문장에서 찾기
+//   ② 겹치는 표시 · 괄호는 개수에 여유가 있는 쪽을 뺌  ③ 같은 어법 포인트가 너무 많으면 남는 것을 뺌
+//   ④ 쉬운 말이 문장 수와 다르면 번호를 맞추고, 빠진 문장은 다른 쉬운 말 · 해석에서 채움
+function allIn(sentence, word) {
+  const out = [];
+  const re = new RegExp(`(?<![A-Za-z’'])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z])`, 'g');
+  for (let m; (m = re.exec(sentence));) out.push([m.index, m.index + word.length]);
+  return out;
+}
+const QUOTES = [(t) => t.replace(/'/g, '’'), (t) => t.replace(/’/g, "'"), (t) => t.replace(/[“”]/g, '"'), (t) => t.replace(/"/g, '“')];
+function nearIn(sentence, target) {
+  const t = String(target ?? '').replace(/\s+/g, ' ').trim();
+  if (!t || !sentence) return null;
+  if (findIn(sentence, t)) return t;
+  for (const f of QUOTES) { const u = f(t); if (u !== t && findIn(sentence, u)) return u; }
+  const w = t.split(' ').map((x) => x.replace(/^[^A-Za-z0-9’']+|[^A-Za-z0-9’']+$/g, '')).filter(Boolean);
+  if (w.length < 2) return null;
+  let best = null;
+  for (const [a] of allIn(sentence, w[0])) {
+    for (const [, b] of allIn(sentence, w[w.length - 1])) {
+      if (b <= a) continue;
+      const span = sentence.slice(a, b);
+      const sw = span.split(/\s+/);
+      if (Math.abs(sw.length - w.length) > 2) continue;
+      const same = w.filter((x) => sw.some((y) => y.replace(/[^A-Za-z0-9’']/g, '').toLowerCase() === x.toLowerCase())).length;
+      if (same < Math.ceil(w.length * 0.6)) continue;
+      if (!best || span.length < best.length) best = span;
+    }
+  }
+  return best;
+}
+// m.s 문장에서 먼저, 없으면 가까운 문장부터 → { s, target } 또는 null
+function relocate(S, s, target) {
+  const order = S.map((_, i) => i + 1).sort((a, b) => (a === s ? -1 : b === s ? 1 : Math.abs(a - s) - Math.abs(b - s)));
+  for (const k of order) { const t = nearIn(S[k - 1], target); if (t) return { s: k, target: t }; }
+  return null;
+}
+export function repairWorkbook(d, parts = BASE_PARTS) {
+  if (!d?.sentences?.length) return d;
+  const S = d.sentences;
+  const n = S.length;
+  const fixSpot = (m) => {
+    if (!m || typeof m !== 'object') return false;
+    const s = Number(m.s);
+    if (Number.isInteger(s) && s >= 1 && s <= n && findIn(S[s - 1], m.target)) { m.s = s; return true; }
+    const r = relocate(S, Number.isInteger(s) ? s : 1, m.target);
+    if (!r) return false;
+    m.s = r.s; m.target = r.target;
+    return true;
+  };
+  const has = (p) => parts.includes(p);
+  if (Array.isArray(d.fmarks)) {
+    const nb = has('basic') && newBasic(d);
+    const refs = nb ? (d.lv2.refs || []).filter(fixSpot) : [];
+    let marks = (d.fmarks || []).filter((m) => m && (!(m.kind in FMARK_RANGE) || fixSpot(m)));
+    const count = (k) => marks.filter((m) => m.kind === k).length;
+    // 흐름 지도: 지칭이 먼저 자리를 잡고, 표시가 겹치면 여유 있는 쪽을 뺌
+    const items = [...refs.map((r) => ({ r, kind: 'ref' })), ...marks.map((m) => ({ m, kind: m.kind }))];
+    const kept = [];
+    const spare = (it) => (it.kind === 'ref' ? refs.length > 2 : count(it.kind) > (FMARK_RANGE[it.kind]?.[0] ?? 0));
+    const drop = (it) => { if (it.kind === 'ref') refs.splice(refs.indexOf(it.r), 1); else marks = marks.filter((x) => x !== it.m); };
+    for (const it of items) {
+      const o = it.r || it.m;
+      it.s = o.s; it.at = findIn(S[o.s - 1], o.target);
+      if (!it.at) { kept.push(it); continue; }
+      const hit = kept.find((x) => x.at && x.s === it.s && x.at[0] < it.at[1] && it.at[0] < x.at[1]);
+      if (!hit) { kept.push(it); continue; }
+      if (spare(it)) drop(it);
+      else if (hit.kind !== 'ref' && spare(hit)) { drop(hit); kept.splice(kept.indexOf(hit), 1, it); }
+      else kept.push(it);
+    }
+    if (nb) d.lv2.refs = refs;
+    d.fmarks = marks;
+  }
+  // 쉬운 말 개수 맞추기
+  const ko = (k) => d.study?.[k - 1]?.ko || S[k - 1];
+  if (has('basic') && Array.isArray(d.lv2?.easy)) {
+    let e = d.lv2.easy.filter((x) => Array.isArray(x) && x[0]);
+    if (e.length === n && new Set(e.map(([, k]) => k)).size !== n) e = e.map(([t], i) => [t, i + 1]);
+    const by = new Map();
+    for (const [t, k] of e) if (Number.isInteger(k) && k >= 1 && k <= n && !by.has(k)) by.set(k, t);
+    const wrapEasy = Array.isArray(d.wrap?.easy) && d.wrap.easy.length === n ? d.wrap.easy : null;
+    d.lv2.easy = S.map((_, i) => [by.get(i + 1) ?? wrapEasy?.[i]?.[1] ?? ko(i + 1), i + 1]);
+  }
+  if (has('wrap') && Array.isArray(d.wrap?.easy) && d.wrap.easy.length !== n) {
+    const w = d.wrap.easy.filter((x) => Array.isArray(x) && x[1]).slice(0, n);
+    const lv2 = new Map((d.lv2?.easy || []).map(([t, k]) => [k, t]));
+    for (let i = w.length; i < n; i++) w.push([d.study?.[i]?.tag || '', lv2.get(i + 1) ?? ko(i + 1)]);
+    d.wrap.easy = w;
+  }
+  // 5-B 어법 · 5-C 어휘 괄호
+  if (has('exam') && (grammarInPassage(d.lv5?.grammar) || grammarInPassage(d.lv5?.vocab))) {
+    const [lo] = grammarRange(n);
+    let g = grammarInPassage(d.lv5.grammar) ? d.lv5.grammar.filter(fixSpot) : null;
+    let v = grammarInPassage(d.lv5.vocab) ? d.lv5.vocab.filter(fixSpot) : null;
+    const spans = {};
+    const fits = (m) => {
+      const at = findIn(S[m.s - 1], m.target);
+      const list = (spans[m.s] ||= []);
+      if (list.length >= 3 || list.some(([a, b]) => at[0] < b && a < at[1])) return false;
+      list.push(at);
+      return true;
+    };
+    if (g) {
+      const limit = pointLimit(g.length);
+      const points = {};
+      const out = [];
+      g.forEach((m, i) => {
+        const left = g.length - i - 1; // 뒤에 남은 개수
+        const room = out.length + left >= lo; // 빼도 최소 개수는 지킴
+        const p = String(m.point || '').replace(/\s/g, '').toLowerCase();
+        if (room && p && (points[p] || 0) >= limit) return;
+        if (!fits(m) && room) return;
+        if (p) points[p] = (points[p] || 0) + 1;
+        out.push(m);
+      });
+      d.lv5.grammar = out;
+    }
+    if (v) {
+      const out = [];
+      v.forEach((m, i) => { if (fits(m) || out.length + (v.length - i - 1) < 2) out.push(m); });
+      d.lv5.vocab = out;
+    }
+  }
+  return d;
+}
+
 // 내용이 모양에 맞는지 먼저 봄 — 틀린 곳을 모두 모아 알려 줌 (빈 배열이면 통과)
 //   parts: 고른 구성만 검사 (안 주면 BASE_PARTS)
 export function checkWorkbook(d, parts = BASE_PARTS) {
