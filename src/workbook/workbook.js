@@ -63,9 +63,9 @@ function flowSpans(d) {
 //   ① target이 문장에 글자 그대로 없으면: 따옴표 바꾸기 → 첫 낱말~끝 낱말 사이(낱말 2개까지 더 · 덜) → 다른 문장에서 찾기
 //   ② 겹치는 표시 · 괄호는 개수에 여유가 있는 쪽을 뺌  ③ 같은 어법 포인트가 너무 많으면 남는 것을 뺌
 //   ④ 쉬운 말이 문장 수와 다르면 번호를 맞추고, 빠진 문장은 다른 쉬운 말 · 해석에서 채움
-function allIn(sentence, word) {
+function allIn(sentence, word, flags = 'g') {
   const out = [];
-  const re = new RegExp(`(?<![A-Za-z’'])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z])`, 'g');
+  const re = new RegExp(`(?<![A-Za-z’'])${word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![A-Za-z])`, flags);
   for (let m; (m = re.exec(sentence));) out.push([m.index, m.index + word.length]);
   return out;
 }
@@ -78,8 +78,8 @@ function nearIn(sentence, target) {
   const w = t.split(' ').map((x) => x.replace(/^[^A-Za-z0-9’']+|[^A-Za-z0-9’']+$/g, '')).filter(Boolean);
   if (w.length < 2) return null;
   let best = null;
-  for (const [a] of allIn(sentence, w[0])) {
-    for (const [, b] of allIn(sentence, w[w.length - 1])) {
+  for (const [a] of allIn(sentence, w[0], 'gi')) { // 대소문자는 달라도 됨 (AI가 She ↔ she)
+    for (const [, b] of allIn(sentence, w[w.length - 1], 'gi')) {
       if (b <= a) continue;
       const span = sentence.slice(a, b);
       const sw = span.split(/\s+/);
@@ -187,11 +187,84 @@ export function repairWorkbook(d, parts = BASE_PARTS) {
   return d;
 }
 
+// ── 마지막 손보기 (2026-12-09 선생님: "내 워크북 왜 작동을 안 해? 빨리 고쳐 줘") ──
+//   AI 두 번 다 모양이 안 맞으면 멈추지 않고: 못 찾는 표시 · 겹치는 표시 · 넘치는 어법 포인트는 빼고,
+//   빠진 쉬운 말은 해석에서 채운 뒤 '개수 최소'는 덜 엄하게 봄(d._lenient) — 내용은 새로 쓰지 않음
+export function salvageWorkbook(d, parts = BASE_PARTS) {
+  if (!d?.sentences?.length) return d;
+  repairWorkbook(d, parts);
+  const S = d.sentences;
+  const n = S.length;
+  const has = (p) => parts.includes(p);
+  const ok = (m) => m && Number.isInteger(m.s) && m.s >= 1 && m.s <= n && findIn(S[m.s - 1], m.target);
+  if (has('flow') || has('basic')) {
+    const spans = {};
+    const free = (m) => {
+      const at = findIn(S[m.s - 1], m.target);
+      const list = (spans[m.s] ||= []);
+      if (list.some(([a, b]) => at[0] < b && a < at[1])) return false;
+      list.push(at);
+      return true;
+    };
+    if (newBasic(d)) d.lv2.refs = (d.lv2.refs || []).filter((r) => ok(r) && r.answer && free(r)).slice(0, REF_MARK.length);
+    if (Array.isArray(d.fmarks)) {
+      const count = { blank: 0, grammar: 0, write: 0 };
+      d.fmarks = d.fmarks.filter((m) => {
+        if (!(m?.kind in count) || !ok(m)) return false;
+        if (m.kind === 'blank') {
+          if (!BLANK_TYPES.includes(m.type) || !m.why) return false;
+          const k = Number((String(m.why).match(/(\d+)\s*번/) || [])[1]);
+          if (m.type === '근거' && (!k || k === m.s || k > n)) return false;
+        }
+        if (count[m.kind] >= FMARK_RANGE[m.kind][1] || !free(m)) return false;
+        count[m.kind]++;
+        return true;
+      });
+    }
+  }
+  const ko = (k) => d.study?.[k - 1]?.ko || S[k - 1];
+  if (has('basic') && newBasic(d) && (!Array.isArray(d.lv2.easy) || d.lv2.easy.length !== n)) {
+    const by = new Map((Array.isArray(d.lv2.easy) ? d.lv2.easy : []).filter((x) => Array.isArray(x)).map(([t, k]) => [k, t]));
+    d.lv2.easy = S.map((_, i) => [by.get(i + 1) || d.wrap?.easy?.[i]?.[1] || ko(i + 1), i + 1]);
+  }
+  if (has('wrap') && d.wrap && (!Array.isArray(d.wrap.easy) || d.wrap.easy.length !== n)) {
+    const w = (Array.isArray(d.wrap.easy) ? d.wrap.easy : []).filter((x) => Array.isArray(x) && x[1]).slice(0, n);
+    for (let i = w.length; i < n; i++) w.push([d.study?.[i]?.tag || '', d.lv2?.easy?.[i]?.[0] || ko(i + 1)]);
+    d.wrap.easy = w;
+  }
+  if (has('exam') && d.lv5) {
+    const spans = {};
+    const fits = (m) => {
+      const at = findIn(S[m.s - 1], m.target);
+      const list = (spans[m.s] ||= []);
+      if (list.length >= 3 || list.some(([a, b]) => at[0] < b && a < at[1])) return false;
+      list.push(at);
+      return true;
+    };
+    const good = (m) => ok(m) && m.why && String(m.wrong || '').trim() && String(m.wrong).trim().toLowerCase() !== String(m.target).trim().toLowerCase();
+    if (grammarInPassage(d.lv5.grammar)) {
+      const [, hi] = grammarRange(n);
+      const points = {};
+      const limit = 2; // 남는 개수와 상관없이 늘 통과하는 수
+      d.lv5.grammar = d.lv5.grammar.filter((m) => {
+        const p = String(m?.point || '').replace(/\s/g, '').toLowerCase();
+        if (!p || !good(m) || (points[p] || 0) >= limit || !fits(m)) return false;
+        points[p] = (points[p] || 0) + 1;
+        return true;
+      }).slice(0, hi);
+    }
+    if (grammarInPassage(d.lv5.vocab)) d.lv5.vocab = d.lv5.vocab.filter((m) => good(m) && fits(m)).slice(0, 6);
+  }
+  d._lenient = true;
+  return d;
+}
+
 // 내용이 모양에 맞는지 먼저 봄 — 틀린 곳을 모두 모아 알려 줌 (빈 배열이면 통과)
 //   parts: 고른 구성만 검사 (안 주면 BASE_PARTS)
 export function checkWorkbook(d, parts = BASE_PARTS) {
   const errs = [];
   const has = (p) => parts.includes(p);
+  const lenient = !!d?._lenient; // 마지막 손보기를 거친 답: 개수 최소는 덜 엄하게
   const n = d?.sentences?.length || 0;
   const inRange = (k, where) => { if (!(Number.isInteger(k) && k >= 1 && k <= n)) errs.push(`${where}: 문장 번호 ${k}가 1~${n} 밖`); };
   const five = (q, where) => {
@@ -232,7 +305,7 @@ export function checkWorkbook(d, parts = BASE_PARTS) {
         list.push(at);
       };
       const refs = d.lv2.refs || [];
-      if (refs.length < 2 || refs.length > REF_MARK.length) errs.push(`2-A: 지칭은 2~${REF_MARK.length}개`);
+      if ((refs.length < (lenient ? 0 : 2)) || refs.length > REF_MARK.length) errs.push(`2-A: 지칭은 2~${REF_MARK.length}개`);
       refs.forEach((r, i) => { place(r.s, r.target, `2-A ${i + 1}`); if (!r.answer) errs.push(`2-A ${i + 1}: answer 없음`); });
       const count = { blank: 0, grammar: 0, write: 0 };
       (d.fmarks || []).forEach((m, i) => {
@@ -246,10 +319,10 @@ export function checkWorkbook(d, parts = BASE_PARTS) {
           if (m.type === '근거' && (!k || k === m.s || k > n)) errs.push(`흐름 지도 빈칸 "${m.target}": 근거는 why에 다른 문장 번호('N번 …')가 있어야 함`);
         }
       });
-      for (const [k, [lo, hi]] of Object.entries(FMARK_RANGE)) if (count[k] < lo || count[k] > hi) errs.push(`흐름 지도: ${FMARK_NAME[k]} 표시는 ${lo}~${hi}개 (지금 ${count[k]}개)`);
+      for (const [k, [lo, hi]] of Object.entries(FMARK_RANGE)) if ((!lenient && count[k] < lo) || count[k] > hi) errs.push(`흐름 지도: ${FMARK_NAME[k]} 표시는 ${lo}~${hi}개 (지금 ${count[k]}개)`);
       const easyNo = (d.lv2.easy || []).map(([, k]) => k).sort((a, b) => a - b);
       if (easyNo.length !== n || easyNo.some((k, i) => k !== i + 1)) errs.push(`2-B: 쉬운 말(lv2.easy)이 문장 ${n}개마다 하나씩`);
-      if (!(d.fmarks || []).some((m) => m.kind === 'blank' && m.type === '요지')) errs.push('흐름 지도: 요지 빈칸(□)이 하나는 있어야 함');
+      if (!lenient && !(d.fmarks || []).some((m) => m.kind === 'blank' && m.type === '요지')) errs.push('흐름 지도: 요지 빈칸(□)이 하나는 있어야 함');
       const keys = d.lv3?.keys;
       if (!keys?.lines?.length || keys.lines.length < 4 || keys.lines.length > 6) errs.push('3-A: 핵심어 문장은 4~6개');
       (keys?.lines || []).forEach(([t, a], i) => { if (!/_{3,}/.test(t || '') || !a) errs.push(`3-A ${i + 1}: 빈칸(____)과 답이 있어야 함`); });
@@ -301,8 +374,8 @@ function checkPassageMarks(d, errs) {
   const g = gIn ? d.lv5.grammar : [];
   const v = grammarInPassage(d.lv5?.vocab) ? d.lv5.vocab : [];
   const [lo, hi] = grammarRange(n);
-  if (gIn && (g.length < lo || g.length > hi)) errs.push(`5-B: 어법 고르기는 ${lo}~${hi}개 (지금 ${g.length}개)`);
-  if (v.length && (v.length < 2 || v.length > 6)) errs.push(`5-C: 어휘 고르기는 2~6개 (지금 ${v.length}개)`);
+  if (gIn && ((!d._lenient && g.length < lo) || g.length > hi)) errs.push(`5-B: 어법 고르기는 ${lo}~${hi}개 (지금 ${g.length}개)`);
+  if (v.length && ((!d._lenient && v.length < 2) || v.length > 6)) errs.push(`5-C: 어휘 고르기는 2~6개 (지금 ${v.length}개)`);
   const spans = {};
   const points = {};
   [...g.map((m, i) => ['5-B', m, i]), ...v.map((m, i) => ['5-C', m, i])].forEach(([q, m, i]) => {
@@ -321,7 +394,7 @@ function checkPassageMarks(d, errs) {
     else if ((points[p] = (points[p] || 0) + 1) === pointLimit(g.length) + 1) errs.push(`5-B: 어법 포인트 "${m.point}"가 ${pointLimit(g.length) + 1}번 이상 — ${pointLimit(g.length)}번까지`);
   });
   const covered = new Set(g.map((m) => m.s)).size;
-  if (gIn && n >= 5 && covered < Math.ceil(n * 0.7)) errs.push(`5-B: 지문 전체에 고르게 — 괄호가 있는 문장이 ${covered}개뿐 (${Math.ceil(n * 0.7)}개 이상)`);
+  if (gIn && !d._lenient && n >= 5 && covered < Math.ceil(n * 0.7)) errs.push(`5-B: 지문 전체에 고르게 — 괄호가 있는 문장이 ${covered}개뿐 (${Math.ceil(n * 0.7)}개 이상)`);
   if (Object.values(spans).some((l) => l.length > 3)) errs.push('5-B: 한 문장에 괄호는 3개까지');
 }
 

@@ -2,8 +2,8 @@
 const KEY = 'howtoOpen'
 
 export default function HowTo() {
-  let open = true
-  try { open = localStorage.getItem(KEY) !== '0' } catch {}
+  let open = false
+  try { open = localStorage.getItem(KEY) === '1' } catch {}
   return (
     <details className="howto no-print" open={open}
       onToggle={(e) => { try { localStorage.setItem(KEY, e.currentTarget.open ? '1' : '0') } catch {} }}>
@@ -27,7 +27,7 @@ export default function HowTo() {
           </ol>
         </div>
       </div>
-      <p className="howto-note">파일 이름 앞 글자(기본 <b>[Basic]</b>)는 받기 버튼 옆에서 바꿔요. 위쪽 'STAGE 선택 · 분석 시작'은 구버전이에요.</p>
+      <p className="howto-note">파일 이름 앞 글자(기본 <b>[Basic]</b>)는 받기 버튼 옆에서 바꿔요. 아래에서 <b>버전 2</b>(지금 워크북 · 기본) · <b>버전 1</b>(예전 STAGE 선택)을 골라요.</p>
     </details>
   )
 }
