@@ -1,7 +1,7 @@
 // 워크북 내용 만들기 — 지문 하나에 AI를 한 번만 부름 (실패하면 틀린 곳을 알려 주고 한 번 더)
 //   문장 나누기 · 선지 정답 자리 · 문장 넣기 자리는 코드가 정하고, AI는 글만 씀
 import { callAI } from '../utils/ai.js'
-import { checkWorkbook, repairWorkbook, PARTS, BASE_PARTS, grammarRange, canInsert } from './workbook.js'
+import { checkWorkbook, repairWorkbook, salvageWorkbook, PARTS, BASE_PARTS, grammarRange, canInsert } from './workbook.js'
 import SAMPLE from './sample.json'
 
 // 1백만 토큰당 달러 (입력, 출력) — 비용 표시용
@@ -95,6 +95,7 @@ ${JSON.stringify(example)}`
 // 워크북 칸 (study · flow · Lv · wrap) — AI 한 번, 모양에 안 맞으면 틀린 곳을 알려 주고 한 번 더
 async function generateBase({ sentences, title, level, modelId, parts, rnd, usage, onStep }) {
   let fix = []
+  let last = null
   for (let attempt = 1; attempt <= 2; attempt++) {
     onStep(attempt === 1 ? '워크북 내용 쓰는 중…' : '빠진 곳 고쳐서 다시 받는 중…')
     const res = await callAI(SYSTEM, prompt(sentences, title, level, parts, fix), modelId, { maxTokens: 12000, withUsage: true })
@@ -113,6 +114,14 @@ async function generateBase({ sentences, title, level, modelId, parts, rnd, usag
     const errs = checkWorkbook(data, parts)
     if (!errs.length) { onStep(''); return { data, attempts: attempt } }
     fix = errs
+    last = data
+  }
+  // 두 번 다 안 맞으면 멈추지 않고 마지막 손보기 (못 찾는 · 겹치는 표시는 빼고, 빠진 쉬운 말은 해석에서) — 2026-12-09 선생님
+  if (last) {
+    salvageWorkbook(last, parts)
+    const left = checkWorkbook(last, parts)
+    if (!left.length) { onStep(''); return { data: last, attempts: 2, salvaged: true } }
+    fix = left
   }
   throw new Error(`AI 답이 워크북 모양에 맞지 않아요:\n- ${fix.join('\n- ')}`)
 }

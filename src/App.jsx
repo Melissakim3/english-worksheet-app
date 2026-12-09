@@ -68,6 +68,9 @@ export default function App() {
   const [results, setResults] = useState({})
   const [openStages, setOpenStages] = useState(new Set([1,2,3,4,5,6,7,8,9]))
   const [error, setError] = useState('')
+  // 버전 1 = Stage 선택(예전) · 버전 2 = 📘 지문 완전정복 워크북(지금) — 기본은 버전 2 (선생님 2026-12-09)
+  const [ver, setVerState] = useState(() => { try { return localStorage.getItem('ws_ver') === '1' ? 1 : 2 } catch { return 2 } })
+  const setVer = (v) => { setVerState(v); try { localStorage.setItem('ws_ver', String(v)) } catch {} }
 
   // cm-variant에서 고른 지문 받기 (주소 #cm=…) — 하나면 단일 지문(워크북 가능), 여럿이면 여러 지문
   useEffect(() => {
@@ -385,6 +388,17 @@ export default function App() {
           </div>
         </div>
 
+        <div className="no-print" style={{display:'flex', gap:8, margin:'14px 0 6px'}}>
+          {[[2, '버전 2 · 📘 지문 완전정복 워크북'], [1, '버전 1 · Stage 선택 (예전)']].map(([v, label]) => (
+            <button key={v} onClick={() => setVer(v)}
+              style={{flex:1, padding:'10px 12px', borderRadius:10, cursor:'pointer', fontWeight:700, fontSize:14,
+                border: ver === v ? '2px solid #1a2340' : '1px solid #ccc', background: ver === v ? '#1a2340' : '#fff', color: ver === v ? '#fff' : '#333'}}>
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {ver === 1 && <>
         <div className="stage-selector no-print">
           <div className="stage-selector-header">
             <h2>Stage 선택</h2>
@@ -416,13 +430,17 @@ export default function App() {
           }
         </button>
 
-        {(!multiMode || multiPassages.length > 0) && (
+        </>}
+
+        {ver === 2 && (!multiMode || multiPassages.length > 0) && (
           <WorkbookPanel
             passages={multiMode
               ? multiPassages.map((p, i) => ({ passage: p, title: multiNames[i] || `${title || '지문'} · ${i + 1}`, heads: multiHeads[i] || [] }))
               : [{ passage, title, heads: multiHeads[0] || [] }]}
             title={title} level={level} modelId={modelId} modelLabel={currentModel.label} />
         )}
+
+        {ver === 1 && <>
 
         {progress.length > 0 && (
           <div className="progress-wrap no-print">
@@ -468,6 +486,7 @@ export default function App() {
             </div>
           </div>
         )}
+        </>}
       </div>
     </div>
   )
