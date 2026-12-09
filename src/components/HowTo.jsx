@@ -2,8 +2,8 @@
 const KEY = 'howtoOpen'
 
 export default function HowTo() {
-  let open = true
-  try { open = localStorage.getItem(KEY) !== '0' } catch {}
+  let open = false
+  try { open = localStorage.getItem(KEY) === '1' } catch {}
   return (
     <details className="howto no-print" open={open}
       onToggle={(e) => { try { localStorage.setItem(KEY, e.currentTarget.open ? '1' : '0') } catch {} }}>
